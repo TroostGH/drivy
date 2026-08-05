@@ -12,6 +12,31 @@ export const l100ToKml = (l) => (l > 0 ? 100 / l : 0);
 const byDateDesc = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
 const byOdoAsc = (a, b) => (a.odometer - b.odometer) || (a.date < b.date ? -1 : 1);
 
+// ---- Elettrico: helper condivisi ----
+// L'app funziona in modalità elettrica SOLO se il veicolo selezionato è
+// `fuelType === 'Elettrica'`. Ogni ramo EV parte da qui.
+export const isEV = (v) => (v && v.fuelType) === 'Elettrica';
+
+// Accessor unico sulla quantità di energia di un movimento.
+// I movimenti termici storici usano `liters`, quelli elettrici nascono con
+// `quantity` + `unit:'kWh'`: così nessuna migrazione dei dati esistenti.
+export const qty = (e) => (e ? (e.quantity ?? e.liters ?? 0) : 0);
+export const unitPrice = (e) => (e ? (e.pricePerUnit ?? e.pricePerLiter ?? 0) : 0);
+export const entryUnit = (e) => (e && e.unit) || 'L';
+export const isCharge = (e) => entryUnit(e) === 'kWh';
+
+// Fonti di ricarica. Quelle con tariffa predefinita compilano il costo da sole.
+export const CHARGE_SOURCES = ['Casa', 'Fotovoltaico', 'AC pubblica', 'DC fast', 'HPC', 'Gratis', 'Altro'];
+// Casa: costo marginale reale del kWh (quota consumi + accisa, IVA 10%),
+// ricavato dalla bolletta Dolomiti Energia — offerta monoraria a prezzo fisso.
+// Le quote fisse sono escluse di proposito: si pagano comunque.
+export const DEFAULT_TARIFFS = { 'Casa': 0.2175, 'Fotovoltaico': 0, 'Gratis': 0 };
+export const tariffFor = (tariffs, source) => {
+  const t = { ...DEFAULT_TARIFFS, ...(tariffs || {}) };
+  const val = t[source];
+  return Number.isFinite(val) ? val : null;
+};
+
 export function splitEntries(entries) {
   const fuel = entries.filter((e) => e.type === 'fuel');
   const maint = entries.filter((e) => e.type === 'maintenance');
@@ -22,24 +47,30 @@ export function splitEntries(entries) {
 // Tra due rifornimenti "pieno" la distanza percorsa viene divisa per i litri
 // erogati nell'intervallo (somma di tutti i rifornimenti dopo il primo pieno,
 // fino al pieno di chiusura incluso).
-export function consumptionSeries(fuelEntries) {
+// Per i veicoli elettrici (`ev:true`) il riferimento non è più il "pieno" ma
+// ogni singola ricarica: le ricariche complete al 100% sono troppo rare per
+// fare da ancora, quindi ogni intervallo va da una ricarica alla successiva.
+export function consumptionSeries(fuelEntries, opts = {}) {
+  const ev = !!opts.ev;
+  const [lo, hi] = ev ? [1.5, 15] : [5, 40];
   const fuel = [...fuelEntries].filter((e) => e.odometer > 0).sort(byOdoAsc);
   const series = [];
-  let openIdx = -1; // indice dell'ultimo pieno
+  let openIdx = -1; // indice dell'ultimo pieno (o dell'ultima ricarica, se EV)
   let litersAcc = 0;
   for (let i = 0; i < fuel.length; i++) {
     const f = fuel[i];
+    const closes = ev ? true : !!f.fullTank; // in EV ogni ricarica chiude l'intervallo
     if (openIdx === -1) {
-      if (f.fullTank) openIdx = i;
+      if (closes) openIdx = i;
       continue;
     }
-    litersAcc += f.liters; // litri di questo rifornimento appartengono all'intervallo aperto
-    if (f.fullTank) {
+    litersAcc += qty(f); // l'energia di questo movimento appartiene all'intervallo aperto
+    if (closes) {
       const dist = fuel[i].odometer - fuel[openIdx].odometer;
       if (dist > 0 && litersAcc > 0) {
         const kml = dist / litersAcc;
         // filtro anti-anomalie evidenti (dati Drivvo con refusi)
-        if (kml >= 5 && kml <= 40) {
+        if (kml >= lo && kml <= hi) {
           series.push({
             date: f.date,
             odometer: f.odometer,
@@ -63,7 +94,8 @@ export function consumptionSeries(fuelEntries) {
 // è robusto perché eventuali doppi pieni o parziali si compensano da soli
 // (la loro distanza e i loro litri rientrano comunque nel totale). I dati storici
 // con pieni mancanti sono stati ricostruiti, quindi qui non serve alcun filtro.
-export function lifetimeConsumption(fuelEntries) {
+export function lifetimeConsumption(fuelEntries, opts = {}) {
+  if (opts.ev) return lifetimeConsumptionEV(fuelEntries, opts);
   const fuel = [...fuelEntries].filter((e) => e.odometer > 0).sort(byOdoAsc);
   let lastFullOdo = null, dist = 0, liters = 0, acc = 0, n = 0;
   for (const f of fuel) {
@@ -71,7 +103,7 @@ export function lifetimeConsumption(fuelEntries) {
       if (f.fullTank) lastFullOdo = f.odometer; // primo pieno = inizio intervallo
       continue;
     }
-    acc += f.liters; // i litri di ogni rifornimento appartengono all'intervallo aperto
+    acc += qty(f); // i litri di ogni rifornimento appartengono all'intervallo aperto
     if (f.fullTank && f.odometer > lastFullOdo) {
       dist += f.odometer - lastFullOdo;
       liters += acc;
@@ -83,6 +115,37 @@ export function lifetimeConsumption(fuelEntries) {
   if (liters <= 0) return { kml: 0, l100: 0, n: 0, dist: 0, liters: 0 };
   const kml = dist / liters;
   return { kml: round(kml, 2), l100: round(kmlToL100(kml), 2), n, dist, liters: round(liters, 1) };
+}
+
+// Consumo reale di un veicolo elettrico. Non serve alcuna "ricarica completa":
+// si divide la distanza tra la PRIMA e l'ULTIMA ricarica per l'energia erogata
+// in mezzo (tutte le ricariche successiva alla prima). Il metodo assume che il
+// livello batteria alla prima e all'ultima ricarica sia simile; se sono note le
+// percentuali e la capacità della batteria, la differenza viene corretta.
+// I kWh sono quelli erogati dalla presa, cioè quelli che si pagano.
+export function lifetimeConsumptionEV(entries, opts = {}) {
+  const list = [...entries].filter((e) => e.odometer > 0).sort(byOdoAsc);
+  if (list.length < 2) return { kml: 0, l100: 0, n: 0, dist: 0, liters: 0 };
+  const first = list[0], last = list[list.length - 1];
+  const dist = last.odometer - first.odometer;
+  let energy = 0;
+  for (let i = 1; i < list.length; i++) energy += qty(list[i]);
+  if (dist <= 0 || energy <= 0) return { kml: 0, l100: 0, n: 0, dist: 0, liters: 0 };
+
+  // Correzione per il diverso stato di carica agli estremi dell'intervallo:
+  // se all'ultima ricarica la batteria è più piena che alla prima, una parte
+  // dell'energia è ancora a bordo e non è stata usata per muovere l'auto.
+  const cap = opts.batteryCapacity || 0;
+  let corrected = energy;
+  if (cap > 0 && Number.isFinite(first.socTo) && Number.isFinite(last.socTo)) {
+    const delta = ((last.socTo - first.socTo) / 100) * cap;
+    if (Math.abs(delta) < energy * 0.5) corrected = energy - delta;
+  }
+  const kml = dist / corrected;
+  return {
+    kml: round(kml, 2), l100: round(kmlToL100(kml), 2),
+    n: list.length - 1, dist, liters: round(energy, 1),
+  };
 }
 
 export function avgOfLast(series, n) {
@@ -112,7 +175,7 @@ export function summary(entries, vehicle) {
   const last = dates.length ? Math.max(...dates) : Date.now();
   const days = Math.max(1, Math.round((last - first) / 86400000));
 
-  const litersTotal = fuel.reduce((a, e) => a + (e.liters || 0), 0);
+  const litersTotal = fuel.reduce((a, e) => a + qty(e), 0);
 
   return {
     total, fuelCost, maintCost,
@@ -147,9 +210,9 @@ export function monthly(entries) {
 // ---- Andamento prezzo carburante ----
 export function priceSeries(fuelEntries) {
   return [...fuelEntries]
-    .filter((e) => e.pricePerLiter > 0)
+    .filter((e) => unitPrice(e) > 0)
     .sort(byDateDesc).reverse()
-    .map((e) => ({ date: e.date, price: e.pricePerLiter }));
+    .map((e) => ({ date: e.date, price: unitPrice(e) }));
 }
 
 // ---- Andamento contachilometri ----
@@ -172,8 +235,11 @@ export function maintenanceBreakdown(maintEntries) {
 }
 
 // ---- Previsione prossimo rifornimento ----
-export function nextRefuel(fuelEntries) {
-  const fuel = [...fuelEntries].filter((e) => e.fullTank && e.odometer > 0).sort(byOdoAsc);
+export function nextRefuel(fuelEntries, opts = {}) {
+  // In elettrico non si filtra sui "pieni": si guarda l'intervallo fra ricariche.
+  const fuel = [...fuelEntries]
+    .filter((e) => (opts.ev ? true : e.fullTank) && e.odometer > 0)
+    .sort(byOdoAsc);
   if (fuel.length < 3) return null;
   const recent = fuel.slice(-6);
   let dKm = 0, dDays = 0, n = 0;
@@ -191,9 +257,63 @@ export function nextRefuel(fuelEntries) {
   return { odometer: predOdo, date: predDate.toISOString(), daysLeft, avgKm: Math.round(avgKm) };
 }
 
+// ---- Ripartizione dell'energia per fonte di ricarica (solo EV) ----
+// La fonte è la leva principale sul costo al km: mostra quanti kWh arrivano
+// da casa e quanto pesano invece le colonnine veloci.
+export function sourceBreakdown(chargeEntries) {
+  const map = new Map();
+  let totKwh = 0, totCost = 0;
+  for (const e of chargeEntries) {
+    const k = e.source || 'Altro';
+    if (!map.has(k)) map.set(k, { source: k, kwh: 0, cost: 0, n: 0 });
+    const row = map.get(k);
+    const q = qty(e);
+    row.kwh += q; row.cost += (e.cost || 0); row.n++;
+    totKwh += q; totCost += (e.cost || 0);
+  }
+  const rows = [...map.values()].map((r) => ({
+    ...r,
+    kwh: round(r.kwh, 1),
+    pricePerKwh: r.kwh > 0 ? round(r.cost / r.kwh, 3) : 0,
+    shareKwh: totKwh > 0 ? r.kwh / totKwh : 0,
+  })).sort((a, b) => b.kwh - a.kwh);
+  return {
+    rows,
+    totKwh: round(totKwh, 1),
+    totCost: round(totCost, 2),
+    avgPrice: totKwh > 0 ? round(totCost / totKwh, 3) : 0,
+  };
+}
+
+// ---- Efficienza di ricarica (solo EV, richiede % batteria e capacità) ----
+// Confronta i kWh entrati davvero in batteria con quelli erogati dalla presa.
+// Il rapporto è tipicamente 0,85-0,92: la differenza è ciò che si paga e non
+// finisce nella batteria (caricatore di bordo, condizionamento, freddo).
+export function chargeEfficiency(chargeEntries, batteryCapacity) {
+  if (!batteryCapacity || batteryCapacity <= 0) return null;
+  let into = 0, drawn = 0, n = 0;
+  for (const e of chargeEntries) {
+    const q = qty(e);
+    if (!(q > 0)) continue;
+    if (!Number.isFinite(e.socFrom) || !Number.isFinite(e.socTo)) continue;
+    const d = e.socTo - e.socFrom;
+    if (!(d > 0)) continue;
+    into += (d / 100) * batteryCapacity;
+    drawn += q;
+    n++;
+  }
+  if (n < 3 || drawn <= 0) return null;
+  return { eff: round(into / drawn, 3), n, into: round(into, 1), drawn: round(drawn, 1) };
+}
+
 // Sotto-tipi di manutenzione proposti nei form
 export const MAINT_SUBTYPES = [
   'Tagliando', 'Nuove gomme', 'Rotazione gomme', 'Gomme invernali', 'Batteria',
   'Tergicristalli', 'Freni', 'Revisione', 'Ispezione', 'Riparazione',
   'Assicurazione', 'Bollo', 'Pedaggi', 'Autolavaggio', 'AdBlue', 'Accessori', 'Altro',
 ];
+// Su un elettrico l'AdBlue non esiste e serve invece la voce cavo/wallbox.
+export const MAINT_SUBTYPES_EV = MAINT_SUBTYPES
+  .filter((s) => s !== 'AdBlue')
+  .flatMap((s) => (s === 'Accessori' ? ['Cavo/Wallbox', s] : [s]));
+export const maintSubtypes = (v) => (isEV(v) ? MAINT_SUBTYPES_EV : MAINT_SUBTYPES);

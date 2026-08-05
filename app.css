@@ -305,6 +305,12 @@ button{font-family:inherit}
 .hint{font-size:12px;color:var(--on-surface-variant);margin:6px 4px 0;font-weight:500}
 .calc-hint{font-size:12.5px;color:var(--primary);font-weight:700;margin:6px 4px 0}
 
+/* ---------- Tariffe di ricarica (Impostazioni, solo veicoli elettrici) ---------- */
+.tariff-row{display:flex;align-items:center;gap:10px;padding:6px 2px}
+.tariff-row .tl{font-weight:600;font-size:14px;flex:1;min-width:0}
+.tariff-row .tariff-in{width:96px;flex-shrink:0;text-align:right;padding:9px 10px;font-size:14px}
+.tariff-row .tu{font-size:12px;font-weight:600;color:var(--on-surface-variant);width:44px;flex-shrink:0}
+
 /* ---------- Empty / misc ---------- */
 .empty{text-align:center;padding:48px 24px;color:var(--on-surface-variant)}
 .empty svg{width:64px;height:64px;opacity:.4;margin-bottom:12px}

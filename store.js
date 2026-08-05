@@ -27,6 +27,8 @@ function emit() { listeners.forEach((fn) => { try { fn(state); } catch (e) { con
 // ---------- Impostazioni (sempre locali) ----------
 const defaultSettings = {
   consumptionUnit: 'l100', // 'l100' (L/100km) | 'kml' (km/L)
+  evUnit: 'kwh100', // 'kwh100' (kWh/100km) | 'kmkwh' (km/kWh) — solo veicoli elettrici
+  evTariffs: null, // mappa fonte -> €/kWh; null = usa i default di stats.js
   currency: 'EUR',
   theme: 'system', // 'system' | 'light' | 'dark'
   activeVehicleId: null,
