@@ -351,3 +351,9 @@ button{font-family:inherit}
 .range-bar label{display:flex;flex-direction:column;gap:5px;flex:1;font-size:11.5px;font-weight:700;color:var(--on-surface-variant)}
 .range-bar .input{padding:11px 12px;font-size:14px}
 .range-bar .rb-quick{display:flex;gap:8px;flex-wrap:wrap}
+
+/* Riquadri home cliccabili → Report */
+.stat-link{cursor:pointer;transition:transform .12s ease,filter .12s ease;-webkit-tap-highlight-color:transparent}
+.stat-link:active{transform:scale(.97);filter:brightness(1.08)}
+@keyframes focusFlash{0%,100%{box-shadow:0 0 0 0 transparent}25%,60%{box-shadow:0 0 0 3px var(--primary)}}
+.focus-flash{animation:focusFlash 1.4s ease}

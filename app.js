@@ -320,13 +320,13 @@ function homeDetailsHTML(v) {
   }
 
   const stats = `<div class="stats-grid">
-    <div class="stat tile-fuel"><div class="lab"><span class="d">${icon(lb.qtyIcon)}</span>Consumo reale</div>
+    <div class="stat tile-fuel stat-link" data-act="goto-report" data-rtab="rifornimento" data-rperiod="all" data-focus="rc-cons"><div class="lab"><span class="d">${icon(lb.qtyIcon)}</span>Consumo reale</div>
       <div class="val">${consVal}</div><div class="sub2">media su ${life.n} ${lb.countLabel}</div></div>
-    <div class="stat tile-primary"><div class="lab"><span class="d">${icon('cal')}</span>Questo mese</div>
+    <div class="stat tile-primary stat-link" data-act="goto-report" data-rtab="generale" data-rperiod="12m" data-focus="rc-monthly"><div class="lab"><span class="d">${icon('cal')}</span>Questo mese</div>
       <div class="val">${eur0(monthSpend)}</div><div class="sub2">${monthLabel(now.toISOString())}</div></div>
-    <div class="stat tile-tert"><div class="lab"><span class="d">${icon('route')}</span>Costo / km</div>
+    <div class="stat tile-tert stat-link" data-act="goto-report" data-rtab="generale" data-rperiod="all" data-focus="rc-cpk"><div class="lab"><span class="d">${icon('route')}</span>Costo / km</div>
       <div class="val">${eur(sum.costPerKm,3)}</div><div class="sub2">${km(sum.distance)} totali</div></div>
-    <div class="stat tile-maint"><div class="lab"><span class="d">${icon('euro')}</span>Quest'anno</div>
+    <div class="stat tile-maint stat-link" data-act="goto-report" data-rtab="generale" data-rperiod="ytd" data-focus="rc-monthly"><div class="lab"><span class="d">${icon('euro')}</span>Quest'anno</div>
       <div class="val">${eur0(yearSpend)}</div><div class="sub2">anno ${yearNum}</div></div>
   </div>`;
 
@@ -475,10 +475,10 @@ function viewReport() {
     <div class="stats-grid">
       <div class="stat tile-primary"><div class="lab"><span class="d">${icon('euro')}</span>Costo totale</div><div class="val">${eur0(sum.total)}</div><div class="sub2">${sum.nTotal} movimenti</div></div>
       <div class="stat tile-tert"><div class="lab"><span class="d">${icon('route')}</span>Distanza</div><div class="val">${numf(sum.distance)} <small>km</small></div><div class="sub2">${numf(Math.round(sum.distance/Math.max(1,sum.days/30.44)))} km/mese</div></div>
-      <div class="stat tile-fuel"><div class="lab"><span class="d">${icon('speed')}</span>Costo / km</div><div class="val">${eur(sum.costPerKm,3)}</div><div class="sub2">${lb.energyWord} ${eur(sum.fuelPerKm,3)}</div></div>
+      <div class="stat tile-fuel" id="rc-cpk"><div class="lab"><span class="d">${icon('speed')}</span>Costo / km</div><div class="val">${eur(sum.costPerKm,3)}</div><div class="sub2">${lb.energyWord} ${eur(sum.fuelPerKm,3)}</div></div>
       <div class="stat tile-maint"><div class="lab"><span class="d">${icon('cal')}</span>Costo / mese</div><div class="val">${eur0(sum.costPerMonth)}</div><div class="sub2">${eur(sum.costPerDay)}/giorno</div></div>
     </div>
-    <div class="card elev"><div class="card-title"><span class="ti">${icon('chart')}</span>Spese mensili</div>
+    <div class="card elev" id="rc-monthly"><div class="card-title"><span class="ti">${icon('chart')}</span>Spese mensili</div>
       <div class="chart-wrap" style="height:220px"><canvas id="ch-monthly"></canvas></div>
       <div class="legend"><span><i style="background:var(--fuel)"></i>${lb.entry}</span><span><i style="background:var(--maint)"></i>Manutenzione</span></div>
     </div>
@@ -513,7 +513,7 @@ function viewReport() {
           <div style="opacity:.8">media ${eur(avgPrice,3)}${lb.priceSuffix}</div></div>
       </div></div>
     ${lb.ev ? evExtraCards(fuelE, v, sum) : ''}
-    <div class="card elev"><div class="card-title"><span class="ti">${icon(lb.qtyIcon)}</span>Andamento consumo (${cUnit})</div>
+    <div class="card elev" id="rc-cons"><div class="card-title"><span class="ti">${icon(lb.qtyIcon)}</span>Andamento consumo (${cUnit})</div>
       <div class="chart-wrap" style="height:200px"><canvas id="ch-cons"></canvas></div></div>
     <div class="card elev"><div class="card-title"><span class="ti">${icon('euro')}</span>${lb.priceCardTitle}</div>
       <div class="chart-wrap" style="height:200px"><canvas id="ch-price"></canvas></div></div>`;
@@ -1155,6 +1155,20 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (act==='maint-detail') return openMaintDetail(actEl.dataset.sub);
+  if (act==='goto-report') {
+    // Dai riquadri della home: apre il Report sulla scheda/periodo giusti
+    // e porta in vista (con un breve evidenziamento) il grafico collegato.
+    reportTab = actEl.dataset.rtab || 'generale';
+    reportPeriod = actEl.dataset.rperiod || 'all';
+    route = 'report'; expandedId = null; render(); window.scrollTo(0,0);
+    const fid = actEl.dataset.focus;
+    if (fid) setTimeout(() => {
+      const el = document.getElementById(fid); if (!el) return;
+      el.scrollIntoView({ behavior:'smooth', block:'center' });
+      el.classList.remove('focus-flash'); void el.offsetWidth; el.classList.add('focus-flash');
+    }, 120);
+    return;
+  }
   if (act==='range-this-month') { const n=new Date(); reportFrom=isoDate(new Date(n.getFullYear(),n.getMonth(),1)); reportTo=isoDate(new Date(n.getFullYear(),n.getMonth()+1,0)); render(); return; }
   if (act==='range-last-month') { const n=new Date(); reportFrom=isoDate(new Date(n.getFullYear(),n.getMonth()-1,1)); reportTo=isoDate(new Date(n.getFullYear(),n.getMonth(),0)); render(); return; }
   if (act==='export-json') return exportJSON();
