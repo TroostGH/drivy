@@ -53,7 +53,14 @@ const dShort = (iso) => new Date(iso).toLocaleDateString('it-IT', { day: 'numeri
 const dFull = (iso) => new Date(iso).toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric' });
 const monthLabel = (iso) => new Date(iso).toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
 const parseNum = (v) => { const x = parseFloat(String(v).replace(/\./g,'').replace(',', '.')); return Number.isFinite(x) ? x : (parseFloat(String(v).replace(',','.'))||0); };
-const pNum = (v) => { const x = parseFloat(String(v).replace(',', '.')); return Number.isFinite(x) ? x : 0; };
+const pNum = (v) => {
+  let s = String(v).trim();
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); // 1.250,50
+  const x = parseFloat(s); return Number.isFinite(x) ? x : 0;
+};
+// Km e importi: qui il punto seguito da tre cifre separa le migliaia (1.250 =
+// milleduecentocinquanta). Non usarla per litri, kWh e prezzi unitari (0.650).
+const bigNum = (v) => { const s = String(v).trim(); return pNum(/^\d{1,3}(\.\d{3})+$/.test(s) ? s.replace(/\./g, '') : s); };
 
 /* ---------------- Stato app ---------------- */
 let route = 'home';
@@ -386,7 +393,7 @@ function entryMeta(e) {
     const charge = S.isCharge(e), q = S.qty(e), p = S.unitPrice(e);
     if (q) meta.push(`<span class="m">${icon(charge?'bolt':'drop')}${numf(q,2)} ${charge?'kWh':'L'}</span>`);
     if (p) meta.push(`<span class="m">${icon('euro')}${numf(p,3)}${charge?'/kWh':'/L'}</span>`);
-    if (charge && e.source) meta.push(`<span class="m">${icon('plug')}${e.source}</span>`);
+    if (charge && e.source) meta.push(`<span class="m">${icon('plug')}${e.source}${e.station?` · ${e.station}`:''}</span>`);
   } else if (e.note) {
     meta.push(`<span class="m">${e.note}</span>`);
   }
@@ -462,7 +469,7 @@ function viewReport() {
   const fuelE = entries.filter((e)=>e.type==='fuel');
   const lb = L(v), opt = evOpts(v);
   const life = S.lifetimeConsumption(fuelE, opt);
-  const recent = S.avgOfLast(S.consumptionSeries(fuelE, opt), 5);
+  const recent = lb.ev ? S.recentConsumptionEV(fuelE, 5, opt) : S.avgOfLast(S.consumptionSeries(fuelE, opt), 5);
   const cMain = numf(lb.consIsPer100 ? life.l100 : life.kml, 1);
   const cUnit = lb.consUnit;
   const cRec = numf(lb.consIsPer100 ? recent.l100 : recent.kml, 1);
@@ -503,7 +510,7 @@ function viewReport() {
     // Il prezzo medio va pesato sull'energia, non sul numero di movimenti:
     // altrimenti una ricarica d'emergenza da 5 kWh in autostrada peserebbe
     // quanto un pieno da 50 kWh fatto a casa.
-    const totQty = fuelE.reduce((a,e)=>a+S.qty(e),0);
+    const totQty = fuelE.reduce((a,e)=>a+S.paidQty(e),0);
     const totCost = fuelE.reduce((a,e)=>a+(e.cost||0),0);
     const avgPrice = totQty > 0 ? totCost/totQty
       : (prices.length ? prices.reduce((a,p)=>a+p.price,0)/prices.length : 0);
@@ -706,7 +713,7 @@ function drawReportCharts() {
   const veh = activeVehicle();
   const lb = L(veh), opt = evOpts(veh);
   if (reportTab === 'generale') {
-    Charts.monthlyBars('ch-monthly', S.monthly(entries));
+    Charts.monthlyBars('ch-monthly', S.monthly(entries), lb.entry);
     const sum = S.summary(entries, reportPeriod==='all'?veh:null);
     Charts.donut('ch-donut', [
       { label:lb.entry, value:sum.fuelCost, color:cv('--fuel') },
@@ -849,7 +856,7 @@ function openFuelForm(existing) {
     full.onclick=()=>full.classList.toggle('on');
     $('#form-fuel',sh).onsubmit = async (ev) => {
       ev.preventDefault();
-      const odo = pNum($('#f-odo',sh).value) || lastOdo;
+      const odo = bigNum($('#f-odo',sh).value) || lastOdo;
       const rec = {
         vehicleId: v.id, type:'fuel',
         date: new Date($('#f-date',sh).value).toISOString(),
@@ -894,7 +901,7 @@ function openChargeForm(existing) {
       <div class="row3">
         <div class="field"><label>Costo totale €</label><input class="input" inputmode="decimal" id="c-cost" value="${e.cost??''}"></div>
         <div class="field"><label>kWh</label><input class="input" inputmode="decimal" id="c-kwh" value="${e.quantity||''}"></div>
-        <div class="field"><label>Prezzo / kWh</label><input class="input" inputmode="decimal" id="c-price" value="${e.pricePerUnit||''}" placeholder="auto"></div>
+        <div class="field"><label>Prezzo / kWh</label><input class="input" inputmode="decimal" id="c-price" value="${e.pricePerUnit??''}" placeholder="auto"></div>
       </div>
       <div class="calc-hint" id="c-calc"></div>
       <div class="row2">
@@ -902,49 +909,86 @@ function openChargeForm(existing) {
         <div class="field"><label>Batteria a %</label><input class="input" inputmode="numeric" id="c-socto" value="${Number.isFinite(e.socTo)?e.socTo:''}" placeholder="opzionale"></div>
       </div>
       <div class="switch-row"><span class="sl">Ricarica completa?</span><div class="tgl ${e.fullTank?'on':''}" id="c-full"></div></div>
-      <div class="field"><label>Note</label><input class="input" id="c-note" value="${e.note||''}" placeholder="es. colonnina, operatore…"></div>
+      <div class="field" id="c-station-field"><label>Operatore</label><input class="input" id="c-station" value="${e.station||''}" placeholder="opzionale, es. Enel X, Ionity…"></div>
+      <div class="field"><label>Note</label><input class="input" id="c-note" value="${e.note||''}"></div>
       <button class="btn filled full" type="submit" style="padding:15px;margin-top:6px">${icon('check')} Salva</button>
     </form>`, (sh) => {
     const price=$('#c-price',sh), cost=$('#c-cost',sh), kwh=$('#c-kwh',sh), full=$('#c-full',sh), calc=$('#c-calc',sh);
-    const upd = (src) => {
-      const p=pNum(price.value), c=pNum(cost.value), k=pNum(kwh.value);
-      if (src==='cost') { if (k>0) price.value=(c/k).toFixed(3); else if (p>0) kwh.value=(c/p).toFixed(2); }
-      else if (src==='kwh') { if (p>0) cost.value=(p*k).toFixed(2); else if (c>0) price.value=(k>0?(c/k).toFixed(3):''); }
-      else if (src==='price') { if (k>0) cost.value=(p*k).toFixed(2); else if (c>0) kwh.value=(p>0?(c/p).toFixed(2):''); }
-      const pp=pNum(price.value), kk=pNum(kwh.value), cc=pNum(cost.value);
+    const field = { cost, kwh, price };
+    const isHome = () => S.HOME_SOURCES.includes($('#c-src',sh).value);
+    // Con l'efficienza impostata sul veicolo i kWh a casa sono quelli letti
+    // dall'auto: il costo si calcola su quelli prelevati dalla presa. Una ricarica
+    // già salvata mantiene l'efficienza con cui è nata.
+    const eff = existing ? (e.drawnKwh>0 ? e.quantity/e.drawnKwh : 1) : (v.chargeEfficiency||1);
+    const effNow = () => (isHome() ? eff : 1);
+    // `given` = i due campi decisi dall'utente (o dalla tariffa), dal meno al più
+    // recente. Si calcola solo il terzo: un valore scritto a mano non viene mai
+    // riscritto mentre si digita negli altri campi.
+    const savedTariff = existing ? S.tariffFor(tariffs, curSrc) : null;
+    let given = !existing ? [] : (savedTariff!==null ? ['price','kwh'] : ['kwh','cost']);
+    const showCalc = () => {
+      const p=pNum(price.value), k=pNum(kwh.value), c=pNum(cost.value), ef=effNow();
       // 4 decimali se la tariffa li ha davvero (0,2175), altrimenti 3:
       // così il conto mostrato torna con il costo calcolato.
-      const dp = Math.round(pp*1000)/1000 === pp ? 3 : 4;
-      calc.textContent = kk?`${numf(kk,2)} kWh × ${eur(pp,dp)} = ${eur(cc)}`:'';
+      const dp = Math.round(p*1000)/1000 === p ? 3 : 4;
+      calc.textContent = k?`${numf(k,2)} kWh${ef<1?` ÷ ${numf(ef*100)}%`:''} × ${eur(p,dp)} = ${eur(c)}`:'';
     };
+    const compute = () => {
+      if (given.length===2) {
+        const p=pNum(price.value), c=pNum(cost.value), k=pNum(kwh.value), ef=effNow();
+        if (!given.includes('cost')) cost.value = (p*k/ef).toFixed(2);
+        else if (!given.includes('price')) price.value = k>0 ? (c*ef/k).toFixed(3) : '';
+        else kwh.value = p>0 ? (c*ef/p).toFixed(2) : '';
+      }
+      showCalc();
+    };
+    const typed = (name) => {
+      const before = given;
+      given = given.filter((x)=>x!==name);
+      if (field[name].value.trim()!=='') given = [...given, name].slice(-2);
+      else if (before.includes(name)) {
+        // campo svuotato: anche il valore che ne derivava non vale più
+        Object.keys(field).forEach((n)=>{ if (!before.includes(n)) field[n].value=''; });
+      }
+      // prezzo 0 (fonte gratuita) ma costo scritto a mano: vale il costo
+      if (name==='cost' && given.includes('price') && pNum(price.value)===0) { given=['cost']; price.value=''; }
+      compute();
+    };
+    const syncStation = () => { $('#c-station-field',sh).style.display = isHome() ? 'none' : ''; };
     // Selezionando una fonte con tariffa salvata, il prezzo si compila da solo
     // e il costo si ricalcola: resta comunque tutto modificabile a mano.
     const applySource = (btn) => {
       sh.querySelectorAll('#c-chips .fchip').forEach((x)=>x.classList.remove('on'));
       btn.classList.add('on');
       $('#c-src',sh).value = btn.dataset.src;
+      syncStation();
       const t = btn.dataset.tariff;
       if (t !== '') {
         // niente toFixed: la tariffa va usata intera (0,2175 non 0,218)
         price.value = String(pNum(t));
-        upd('price');
+        given = given.includes('kwh') ? ['price','kwh'] : (given.includes('cost') && pNum(t)>0 ? ['price','cost'] : ['price']);
+        if (!given.includes('cost')) cost.value = '';
       } else {
-        // fonte senza tariffa: il prezzo precedente non vale più, si richiede
-        price.value = ''; cost.value = ''; upd('kwh');
+        // fonte senza tariffa: valgono solo i valori scritti a mano
+        given = given.filter((x)=>x!=='price');
+        Object.keys(field).forEach((n)=>{ if (!given.includes(n)) field[n].value=''; });
       }
+      compute();
     };
     $('#c-chips',sh).addEventListener('click',(ev)=>{
       const b=ev.target.closest('[data-src]'); if(!b)return;
       applySource(b);
     });
-    price.oninput=()=>upd('price'); kwh.oninput=()=>upd('kwh'); cost.oninput=()=>upd('cost');
-    // All'apertura di una nuova ricarica applica subito la tariffa della fonte
+    price.oninput=()=>typed('price'); kwh.oninput=()=>typed('kwh'); cost.oninput=()=>typed('cost');
+    syncStation();
+    // All'apertura di una nuova ricarica applica subito la tariffa della fonte.
+    // In modifica non si ricalcola nulla: i valori salvati restano com'erano.
     if (!existing) { const b = sh.querySelector('#c-chips .fchip.on'); if (b) applySource(b); }
-    upd(existing ? 'cost' : 'price');
+    else showCalc();
     full.onclick=()=>full.classList.toggle('on');
     $('#form-charge',sh).onsubmit = async (ev) => {
       ev.preventDefault();
-      const odo = pNum($('#c-odo',sh).value) || lastOdo;
+      const odo = bigNum($('#c-odo',sh).value) || lastOdo;
       const sf = $('#c-socfrom',sh).value.trim(), st = $('#c-socto',sh).value.trim();
       const rec = {
         vehicleId: v.id, type:'fuel',
@@ -957,6 +1001,8 @@ function openChargeForm(existing) {
         pricePerUnit: pNum(price.value),
         fullTank: full.classList.contains('on'),
         source: $('#c-src',sh).value,
+        drawnKwh: effNow()<1 ? S.round(pNum(kwh.value)/effNow(),3) : null,
+        station: isHome() ? '' : $('#c-station',sh).value.trim(),
         socFrom: sf===''?null:pNum(sf),
         socTo: st===''?null:pNum(st),
         note: $('#c-note',sh).value.trim(),
@@ -1000,8 +1046,8 @@ function openMaintForm(existing) {
       const rec = {
         vehicleId: v.id, type:'maintenance',
         date: new Date($('#m-date',sh).value).toISOString(),
-        odometer: pNum($('#m-odo',sh).value)||lastOdo,
-        cost: pNum($('#m-cost',sh).value),
+        odometer: bigNum($('#m-odo',sh).value)||lastOdo,
+        cost: bigNum($('#m-cost',sh).value),
         subtype: $('#m-sub',sh).value,
         note: $('#m-note',sh).value.trim(),
       };
@@ -1052,7 +1098,8 @@ function openVehicleForm(existing) {
         <div class="field"><label>Data acquisto</label><input class="input" type="date" id="v-pdate" value="${(e.purchaseDate||'').slice(0,10)}"></div>
         <div class="field"><label>Prezzo acquisto €</label><input class="input" inputmode="decimal" id="v-pprice" value="${e.purchasePrice||''}"></div>
       </div>
-      <div class="field"><label>Km iniziali</label><input class="input" inputmode="numeric" id="v-odo" value="${e.initialOdometer||''}" placeholder="0"></div>
+      <div class="field"><label>Km iniziali</label><input class="input" inputmode="numeric" id="v-odo" value="${e.initialOdometer??''}" placeholder="es. 10">
+        <div class="hint">Km dell'auto all'acquisto. Se lo lasci vuoto si parte dal primo movimento.</div></div>
       <div class="switch-row" style="margin-top:2px">
         <div style="flex:1;min-width:0;padding-right:12px"><div class="sl">Veicolo attivo</div>
           <div class="muted" style="font-size:12px;font-weight:500;line-height:1.3">Se disattivato resta nel Garage ma esce da Storico e Report</div></div>
@@ -1089,8 +1136,8 @@ function openVehicleForm(existing) {
         chargeEfficiency: isEv && effPct>0 && effPct<=100 ? effPct/100 : null,
         tankCapacity: isEv ? null : (pNum($('#v-tank',sh).value)||null),
         purchaseDate: $('#v-pdate',sh).value||null,
-        purchasePrice: pNum($('#v-pprice',sh).value)||null,
-        initialOdometer: pNum($('#v-odo',sh).value)||0,
+        purchasePrice: bigNum($('#v-pprice',sh).value)||null,
+        initialOdometer: $('#v-odo',sh).value.trim()===''?null:bigNum($('#v-odo',sh).value),
         photo: photo.value||null,
         active: $('#v-active',sh).checked,
       };

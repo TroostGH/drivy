@@ -22,11 +22,17 @@ export const isEV = (v) => (v && v.fuelType) === 'Elettrica';
 // `quantity` + `unit:'kWh'`: così nessuna migrazione dei dati esistenti.
 export const qty = (e) => (e ? (e.quantity ?? e.liters ?? 0) : 0);
 export const unitPrice = (e) => (e ? (e.pricePerUnit ?? e.pricePerLiter ?? 0) : 0);
+// kWh prelevati dalla presa. Coincidono con `quantity`, tranne quando l'utente
+// registra i kWh letti dall'auto: in quel caso `drawnKwh` contiene l'energia
+// pagata (kWh auto / efficienza) e serve per i prezzi, non per i consumi.
+export const paidQty = (e) => (e && e.drawnKwh > 0 ? e.drawnKwh : qty(e));
 export const entryUnit = (e) => (e && e.unit) || 'L';
 export const isCharge = (e) => entryUnit(e) === 'kWh';
 
 // Fonti di ricarica. Quelle con tariffa predefinita compilano il costo da sole.
 export const CHARGE_SOURCES = ['Casa', 'Fotovoltaico', 'AC pubblica', 'DC fast', 'HPC', 'Gratis', 'Altro'];
+// Fonti di casa: niente operatore, e vale l'efficienza di ricarica del veicolo.
+export const HOME_SOURCES = ['Casa', 'Fotovoltaico'];
 // Casa: costo marginale reale del kWh (quota consumi + accisa, IVA 10%),
 // ricavato dalla bolletta Dolomiti Energia — offerta monoraria a prezzo fisso.
 // Le quote fisse sono escluse di proposito: si pagano comunque.
@@ -47,19 +53,17 @@ export function splitEntries(entries) {
 // Tra due rifornimenti "pieno" la distanza percorsa viene divisa per i litri
 // erogati nell'intervallo (somma di tutti i rifornimenti dopo il primo pieno,
 // fino al pieno di chiusura incluso).
-// Per i veicoli elettrici (`ev:true`) il riferimento non è più il "pieno" ma
-// ogni singola ricarica: le ricariche complete al 100% sono troppo rare per
-// fare da ancora, quindi ogni intervallo va da una ricarica alla successiva.
+// I veicoli elettrici (`ev:true`) hanno un metodo proprio: consumptionSeriesEV.
 export function consumptionSeries(fuelEntries, opts = {}) {
-  const ev = !!opts.ev;
-  const [lo, hi] = ev ? [1.5, 15] : [5, 40];
+  if (opts.ev) return consumptionSeriesEV(fuelEntries, opts);
+  const [lo, hi] = [5, 40];
   const fuel = [...fuelEntries].filter((e) => e.odometer > 0).sort(byOdoAsc);
   const series = [];
-  let openIdx = -1; // indice dell'ultimo pieno (o dell'ultima ricarica, se EV)
+  let openIdx = -1; // indice dell'ultimo pieno
   let litersAcc = 0;
   for (let i = 0; i < fuel.length; i++) {
     const f = fuel[i];
-    const closes = ev ? true : !!f.fullTank; // in EV ogni ricarica chiude l'intervallo
+    const closes = !!f.fullTank;
     if (openIdx === -1) {
       if (closes) openIdx = i;
       continue;
@@ -86,6 +90,47 @@ export function consumptionSeries(fuelEntries, opts = {}) {
     }
   }
   return series; // ordinata per odometro crescente
+}
+
+// Andamento del consumo di un elettrico. Dividere i kWh di una ricarica per i km
+// dalla precedente misura quanto si è caricato, non quanto si è consumato. Se le
+// % batteria agli estremi e la capacità sono note si toglie l'energia rimasta a
+// bordo; altrimenti si allunga l'intervallo, così la differenza pesa poco.
+// Le ricariche senza km percorsi si sommano all'intervallo, non si perdono.
+const EV_MIN_KM_SOC = 50;
+const EV_MIN_KM_NO_SOC = 500;
+function consumptionSeriesEV(entries, opts) {
+  const list = [...entries].filter((e) => e.odometer > 0).sort(byOdoAsc);
+  const cap = opts.batteryCapacity || 0;
+  const measured = chargeEfficiency(list, cap);
+  const wallEff = measured && measured.eff > 0.6 && measured.eff <= 1 ? measured.eff : 0.9;
+  const series = [];
+  let open = list[0], acc = 0;
+  for (let i = 1; i < list.length; i++) {
+    const f = list[i];
+    acc += qty(f);
+    const dist = f.odometer - open.odometer;
+    const hasSoc = cap > 0 && Number.isFinite(open.socTo) && Number.isFinite(f.socTo);
+    if (dist < (hasSoc ? EV_MIN_KM_SOC : EV_MIN_KM_NO_SOC)) continue;
+    // i kWh letti dall'auto sono già al netto delle perdite di ricarica
+    const eff = f.drawnKwh > 0 ? 1 : wallEff;
+    const used = hasSoc ? acc - ((f.socTo - open.socTo) / 100) * cap / eff : acc;
+    const kml = used > 0 ? dist / used : 0;
+    if (kml >= 1.5 && kml <= 15) {
+      series.push({
+        date: f.date, odometer: f.odometer, distance: dist,
+        liters: round(used, 2), kml: round(kml, 2), l100: round(kmlToL100(kml), 2),
+      });
+    }
+    open = f; acc = 0;
+  }
+  return series;
+}
+
+// Consumo delle ultime n ricariche (n intervalli = n+1 movimenti).
+export function recentConsumptionEV(entries, n, opts = {}) {
+  const list = [...entries].filter((e) => e.odometer > 0).sort(byOdoAsc);
+  return lifetimeConsumptionEV(list.slice(-(n + 1)), opts);
 }
 
 // Consumo reale "vero" = distanza totale tra il primo e l'ultimo pieno divisa
@@ -262,26 +307,27 @@ export function nextRefuel(fuelEntries, opts = {}) {
 // da casa e quanto pesano invece le colonnine veloci.
 export function sourceBreakdown(chargeEntries) {
   const map = new Map();
-  let totKwh = 0, totCost = 0;
+  let totKwh = 0, totPaid = 0, totCost = 0;
   for (const e of chargeEntries) {
     const k = e.source || 'Altro';
-    if (!map.has(k)) map.set(k, { source: k, kwh: 0, cost: 0, n: 0 });
+    if (!map.has(k)) map.set(k, { source: k, kwh: 0, paid: 0, cost: 0, n: 0 });
     const row = map.get(k);
     const q = qty(e);
     row.kwh += q; row.cost += (e.cost || 0); row.n++;
-    totKwh += q; totCost += (e.cost || 0);
+    row.paid += paidQty(e);
+    totKwh += q; totPaid += paidQty(e); totCost += (e.cost || 0);
   }
   const rows = [...map.values()].map((r) => ({
     ...r,
     kwh: round(r.kwh, 1),
-    pricePerKwh: r.kwh > 0 ? round(r.cost / r.kwh, 3) : 0,
+    pricePerKwh: r.paid > 0 ? round(r.cost / r.paid, 3) : 0,
     shareKwh: totKwh > 0 ? r.kwh / totKwh : 0,
   })).sort((a, b) => b.kwh - a.kwh);
   return {
     rows,
     totKwh: round(totKwh, 1),
     totCost: round(totCost, 2),
-    avgPrice: totKwh > 0 ? round(totCost / totKwh, 3) : 0,
+    avgPrice: totPaid > 0 ? round(totCost / totPaid, 3) : 0,
   };
 }
 
@@ -295,6 +341,7 @@ export function chargeEfficiency(chargeEntries, batteryCapacity) {
   for (const e of chargeEntries) {
     const q = qty(e);
     if (!(q > 0)) continue;
+    if (e.drawnKwh > 0) continue; // qui l'efficienza è un dato inserito, non una misura
     if (!Number.isFinite(e.socFrom) || !Number.isFinite(e.socTo)) continue;
     const d = e.socTo - e.socFrom;
     if (!(d > 0)) continue;
@@ -312,8 +359,8 @@ export const MAINT_SUBTYPES = [
   'Tergicristalli', 'Freni', 'Revisione', 'Ispezione', 'Riparazione',
   'Assicurazione', 'Bollo', 'Pedaggi', 'Autolavaggio', 'AdBlue', 'Accessori', 'Altro',
 ];
-// Su un elettrico l'AdBlue non esiste e serve invece la voce cavo/wallbox.
+// Su un elettrico l'AdBlue non esiste; servono invece cavo/wallbox e abbonamenti.
 export const MAINT_SUBTYPES_EV = MAINT_SUBTYPES
   .filter((s) => s !== 'AdBlue')
-  .flatMap((s) => (s === 'Accessori' ? ['Cavo/Wallbox', s] : [s]));
+  .flatMap((s) => (s === 'Accessori' ? ['Cavo/Wallbox', 'Abbonamento ricarica', s] : [s]));
 export const maintSubtypes = (v) => (isEV(v) ? MAINT_SUBTYPES_EV : MAINT_SUBTYPES);

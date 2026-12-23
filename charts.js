@@ -32,7 +32,7 @@ function baseOpts() {
   };
 }
 
-export function monthlyBars(id, data) {
+export function monthlyBars(id, data, fuelLabel = 'Rifornimento') {
   destroy(id);
   const el = document.getElementById(id); if (!el) return;
   const labels = data.map((d) => {
@@ -44,7 +44,7 @@ export function monthlyBars(id, data) {
   reg[id] = new Chart(el, {
     type: 'bar',
     data: { labels, datasets: [
-      { label: 'Rifornimento', data: data.map((d) => d.fuel), backgroundColor: cssVar('--fuel'), borderRadius: 4, maxBarThickness: 22, stack: 's' },
+      { label: fuelLabel, data: data.map((d) => d.fuel), backgroundColor: cssVar('--fuel'), borderRadius: 4, maxBarThickness: 22, stack: 's' },
       { label: 'Manutenzione', data: data.map((d) => d.maintenance), backgroundColor: cssVar('--maint'), borderRadius: 4, maxBarThickness: 22, stack: 's' },
     ] }, options: o,
   });
