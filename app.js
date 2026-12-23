@@ -33,6 +33,7 @@ const P = {
   cam:'M12 15.2A3.2 3.2 0 1 0 12 8.8a3.2 3.2 0 0 0 0 6.4zM9 2 7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9z',
   chev:'M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
   expand:'M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z',
+  fullscreen:'M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z',
   tune:'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z',
   calc:'M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM8 17H6v-2h2v2zm0-4H6v-2h2v2zm0-4H6V7h2v2zm4 8h-2v-2h2v2zm0-4h-2v-2h2v2zm0-4h-2V7h2v2zm5 8h-2v-6h2v6zm0-8h-2V7h2v2z',
   bolt:'M11 21h-1l1-7H7.5c-.58 0-.57-.32-.38-.66.19-.34.05-.08.07-.12C8.48 10.94 10.42 7.54 13 3h1l-1 7h3.5c.49 0 .56.33.47.51l-.07.15C12.96 17.55 11 21 11 21z',
@@ -145,6 +146,7 @@ function periodLabel(period) {
   if (period === 'all') return 'Tutto';
   if (period === 'ytd') return "Quest'anno";
   if (period === '12m') return 'Ultimi 12 mesi';
+  if (period === 'custom') return [reportFrom, reportTo].filter(Boolean).map((d) => dFull(d)).join(' – ');
   return period;
 }
 function periodSelectHTML() {
@@ -471,6 +473,8 @@ function viewReport() {
 
   let content = '';
   if (reportTab === 'generale') {
+    const fullBtn = S.odometerSeries(entries).length
+      ? `<button class="icon-btn" data-act="odo-expand" title="Espandi" aria-label="Espandi grafico contachilometri">${icon('fullscreen')}</button>` : '';
     content = `
     <div class="stats-grid">
       <div class="stat tile-primary"><div class="lab"><span class="d">${icon('euro')}</span>Costo totale</div><div class="val">${eur0(sum.total)}</div><div class="sub2">${sum.nTotal} movimenti</div></div>
@@ -491,7 +495,8 @@ function viewReport() {
         </div>
       </div>
     </div>
-    <div class="card elev"><div class="card-title"><span class="ti">${icon('trend')}</span>Contachilometri</div>
+    <div class="card elev"><div class="card-title"><span class="ti">${icon('trend')}</span>Contachilometri
+      ${fullBtn}</div>
       <div class="chart-wrap" style="height:200px"><canvas id="ch-odo"></canvas></div></div>`;
   } else if (reportTab === 'rifornimento') {
     const prices = S.priceSeries(fuelE);
@@ -634,6 +639,66 @@ function openMaintDetail(sub) {
     <div class="muted" style="margin:0 4px 14px;font-weight:600;font-size:13px">${list.length} ${list.length===1?'intervento':'interventi'} · ${eur0(total)}</div>
     <div class="tl">${rows || `<div class="empty">${icon('list')}<p>Nessun intervento</p></div>`}</div>`);
 }
+function drawOdoChart(id, entries, opts) {
+  Charts.timeLine(id, S.odometerSeries(entries).map((p)=>({ x:+new Date(p.date), y:p.odometer })),
+    { color:getComputedStyle(document.body).getPropertyValue('--primary').trim(), tipFmt:(v)=>km(v), ...opts });
+}
+
+/* ---- Contachilometri a tutto schermo, in orizzontale ----
+   Dove il browser lo permette (Android) si va a schermo intero e si blocca
+   l'orientamento. Altrove lo schermo resta verticale ed è il CSS di
+   .chart-full a ruotare la vista: basta girare il telefono. */
+let closeOdoFull = null;
+function openOdoFull() {
+  if (closeOdoFull) return;
+  const opener = document.activeElement;
+  const scrollY = window.scrollY;
+  const v = activeVehicle();
+  const el = document.createElement('div');
+  el.className = 'chart-full';
+  el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true');
+  el.setAttribute('aria-label', 'Contachilometri');
+  el.innerHTML = `
+    <div class="cf-head"><div class="cf-title">Contachilometri <span class="muted cf-sub"></span></div>
+      <button class="icon-btn" data-act="odo-close" title="Chiudi" aria-label="Chiudi">${icon('close')}</button></div>
+    <div class="cf-body"><canvas id="ch-odo-full"></canvas></div>`;
+  $('.cf-sub', el).textContent = [v.name, periodLabel(reportPeriod)].filter(Boolean).join(' · ');
+  document.body.appendChild(el);
+  $('[data-act="odo-close"]', el).focus({ preventScroll:true });
+  drawOdoChart('ch-odo-full', entriesInPeriod(activeEntries(), reportPeriod), { yFmt:(n)=>numf(n), expanded:true });
+
+  // Il tasto indietro di Android esce dallo schermo intero: vale come la X.
+  const onFs = () => { if (!document.fullscreenElement) close(); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  function close() {
+    if (!closeOdoFull) return;
+    closeOdoFull = null;
+    document.removeEventListener('fullscreenchange', onFs);
+    document.removeEventListener('keydown', onKey);
+    Charts.destroy('ch-odo-full');
+    el.remove();
+    // Tornando in verticale la pagina si reimpagina: si rimette dov'era.
+    const restore = () => window.scrollTo(0, scrollY);
+    window.addEventListener('resize', restore);
+    setTimeout(() => window.removeEventListener('resize', restore), 1000);
+    if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});
+    restore();
+    if (opener && opener.isConnected) opener.focus({ preventScroll:true });
+  }
+  closeOdoFull = close;
+  document.addEventListener('fullscreenchange', onFs);
+  document.addEventListener('keydown', onKey);
+  goLandscape();
+}
+async function goLandscape() {
+  try {
+    // A schermo intero va la pagina, non il riquadro: sull'elemento a schermo
+    // intero il browser forza transform:none e la rotazione CSS non varrebbe.
+    await document.documentElement.requestFullscreen({ navigationUI:'hide' });
+    if (!closeOdoFull) return document.exitFullscreen(); // chiuso nel frattempo
+    await screen.orientation.lock('landscape');
+  } catch { /* non supportato: ci pensa la rotazione via CSS */ }
+}
 function drawReportCharts() {
   const entries = entriesInPeriod(activeEntries(), reportPeriod);
   const fuelE = entries.filter((e)=>e.type==='fuel');
@@ -647,9 +712,7 @@ function drawReportCharts() {
       { label:lb.entry, value:sum.fuelCost, color:cv('--fuel') },
       { label:'Manutenzione', value:sum.maintCost, color:cv('--maint') },
     ]);
-    const odo = S.odometerSeries(entries);
-    Charts.timeLine('ch-odo', odo.map((p)=>({ x:+new Date(p.date), y:p.odometer })),
-      { color:cv('--primary'), yFmt:(v)=>numf(v/1000)+'k', tipFmt:(v)=>km(v) });
+    drawOdoChart('ch-odo', entries, { yFmt:(v)=>numf(v/1000)+'k' });
   } else if (reportTab === 'rifornimento') {
     const series = S.consumptionSeries(fuelE, opt);
     Charts.timeLine('ch-cons', series.map((p)=>({ x:+new Date(p.date), y: lb.consIsPer100?p.l100:p.kml })),
@@ -1154,6 +1217,8 @@ document.addEventListener('click', async (ev) => {
     if (ok) { await Store.deleteEntry(id); expandedId=null; snack('Movimento eliminato'); }
     return;
   }
+  if (act==='odo-expand') return openOdoFull();
+  if (act==='odo-close') return closeOdoFull && closeOdoFull();
   if (act==='maint-detail') return openMaintDetail(actEl.dataset.sub);
   if (act==='goto-report') {
     // Dai riquadri della home: apre il Report sulla scheda/periodo giusti
