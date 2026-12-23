@@ -252,6 +252,23 @@ button{font-family:inherit}
 
 /* ---------- Charts ---------- */
 .chart-wrap{position:relative;width:100%}
+.card-title .icon-btn{margin:-6px -8px -6px auto;color:var(--on-surface-variant)}
+/* Grafico a tutto schermo: sempre orizzontale. Se lo schermo è verticale la
+   vista viene ruotata di 90°, e con lei le aree sicure ai bordi. */
+.chart-full{position:fixed;z-index:60;top:0;left:0;width:100vw;height:100vh;height:100dvh;
+  display:flex;flex-direction:column;background:var(--surface-container-lowest);color:var(--on-surface);
+  padding:calc(8px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
+    calc(12px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left))}
+.cf-head{display:flex;align-items:center;gap:10px;flex-shrink:0;margin-bottom:6px}
+.cf-title{flex:1;min-width:0;font-weight:700;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cf-sub{font-size:13px;font-weight:600;margin-left:6px}
+.cf-body{position:relative;flex:1;min-height:0}
+.cf-body canvas{position:absolute;inset:0;touch-action:none}
+@media(orientation:portrait){
+  .chart-full{left:100vw;width:100vh;width:100dvh;height:100vw;transform-origin:0 0;transform:rotate(90deg);
+    padding:calc(8px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom))
+      calc(12px + env(safe-area-inset-left)) calc(16px + env(safe-area-inset-top))}
+}
 /* Ripartizione costi: donut + legenda (responsive, niente overflow) */
 .donut-row{display:flex;align-items:center;gap:18px}
 .donut-c{width:150px;height:150px;flex-shrink:0}

@@ -3,6 +3,7 @@ const reg = {};
 const cssVar = (n) => getComputedStyle(document.body).getPropertyValue(n).trim();
 
 function destroy(id) { if (reg[id]) { reg[id].destroy(); delete reg[id]; } }
+export { destroy };
 export function destroyAll() { Object.keys(reg).forEach(destroy); }
 
 const fontFamily = "Inter, Roboto, sans-serif";
@@ -88,6 +89,21 @@ export function line(id, points, opts = {}) {
   });
 }
 
+// Chart.js ricava la posizione del tocco dal rettangolo a schermo del canvas e
+// ignora le rotazioni CSS. Quando la vista espansa è ruotata di 90° (vedi
+// .chart-full in app.css) le coordinate vanno riportate negli assi del grafico.
+const rotatedTouch = {
+  id: 'rotatedTouch',
+  beforeEvent(chart, args) {
+    const t = args.event.native?.touches?.[0];
+    if (!t || !window.matchMedia('(orientation: portrait)').matches) return;
+    const r = chart.canvas.getBoundingClientRect();
+    args.event.x = t.clientY - r.top;
+    args.event.y = r.right - t.clientX;
+    args.inChartArea = chart.isPointInArea(args.event);
+  },
+};
+
 // Linea con asse X temporale (lineare nel tempo). points = [{x: ms, y}]
 export function timeLine(id, points, opts = {}) {
   destroy(id);
@@ -116,14 +132,21 @@ export function timeLine(id, points, opts = {}) {
     title: (items) => new Date(items[0].parsed.x).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: 'numeric' }),
     label: (c) => (opts.tipFmt ? opts.tipFmt(c.parsed.y) : c.parsed.y),
   };
+  if (opts.expanded) {
+    // A tutto schermo si legge col dito: basta la posizione orizzontale.
+    o.interaction = { mode: 'index', axis: 'x', intersect: false };
+    if (y1 - y0 < 2) o.scales.x.ticks.maxTicksLimit = 12;
+  }
   const fill = opts.fill !== false;
   const grad = (() => {
     const ctx = el.getContext('2d');
-    const g = ctx.createLinearGradient(0, 0, 0, el.height || 220);
+    const h = opts.expanded ? el.parentElement.clientHeight : el.height;
+    const g = ctx.createLinearGradient(0, 0, 0, h || 220);
     g.addColorStop(0, color + '44'); g.addColorStop(1, color + '00'); return g;
   })();
   reg[id] = new Chart(el, {
     type: 'line',
+    plugins: opts.expanded ? [rotatedTouch] : [],
     data: { datasets: [{ data: points, borderColor: color, backgroundColor: fill ? grad : 'transparent',
       fill, tension: opts.tension != null ? opts.tension : .25, borderWidth: 2.5, pointRadius: 0,
       pointHoverRadius: 4, pointHoverBackgroundColor: color, pointBackgroundColor: color, parsing: false }] },
